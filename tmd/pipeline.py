@@ -4,6 +4,8 @@
     python -m tmd.pipeline station
     python -m tmd.pipeline daily --start 2026-01-01 --end 2026-01-31   (รวมวัน end)
     python -m tmd.pipeline today
+
+ผลลัพธ์: output/tmd/interval/<ปี>/tmd_interval_YYYY_MM_DD.csv, output/tmd/now/<ปี>/tmd_now_YYYY_MM_DD.csv
 """
 import argparse
 import logging

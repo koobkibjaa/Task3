@@ -37,7 +37,11 @@ def transform_daily(raw_path, station_file=config.STATION_FILE):
     today = date.today().isoformat()
 
     rows = []
+    notes = []
     for station_id, payload in storage.read_json(raw_path).items():
+        if "error" in payload:
+            notes.append({"station_id": station_id, "message": "station %s fetch failed: %s" % (station_id, payload["error"])})
+            continue
         station = stations.get(station_id)
         meta = [station[col] for col in config.STATION_HEADER] if station else [station_id] + [""] * 7
         for dd in payload.get("data") or []:
@@ -48,16 +52,24 @@ def transform_daily(raw_path, station_file=config.STATION_FILE):
 
     path = config.STAGING_DIR / "daily" / (Path(raw_path).stem + ".csv")
     storage.write_csv(path, config.DAILY_HEADER, rows)
+    storage.write_notes(path, notes)
     log.info("%d rows -> %s", len(rows), path)
     return str(path)
 
 
 def transform_today(raw_path):
+    payload = storage.read_json(raw_path)
+    data = payload.get("data") or []
     rows = []
-    for dd in storage.read_json(raw_path)["data"]:
+    for dd in data:
         rows.append(_station_row(dd) + [dd["rainfall_datetime"], dd.get("rain_24h"), dd.get("rain_1h")])
 
     path = config.STAGING_DIR / "today" / (Path(raw_path).stem + ".csv")
     storage.write_csv(path, config.TODAY_HEADER, rows)
+    if "error" in payload:
+        notes = [{"station_id": None, "message": "fetch failed: " + payload["error"]}]
+    else:
+        notes = [] if data else [{"station_id": None, "message": "API returned no stations"}]
+    storage.write_notes(path, notes)
     log.info("%d stations -> %s", len(rows), path)
     return str(path)

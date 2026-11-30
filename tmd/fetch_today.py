@@ -9,10 +9,15 @@ from . import api, config, storage
 log = logging.getLogger(__name__)
 
 
+def today_stations(payload):
+    return (payload.get("Stations") or {}).get("Station") or []
+
+
 def fetch_today(run_time=None):
     run_time = run_time or datetime.now()
-    payload = api.get_json(config.TODAY_API)
+    # ดึงไม่ได้ / API ตอบ "Stations": {} (ไม่มีสถานีเลย) -> ไม่ fail, transform จะได้ 0 แถวแล้ว save เป็นไฟล์ _issue
+    payload = api.get_json_safe(config.TODAY_API)
     path = config.RAW_DIR / "today" / (run_time.strftime("%Y-%m-%d_%H%M") + ".json")
     storage.write_json(path, payload)
-    log.info("fetched %d stations -> %s", len(payload["Stations"]["Station"]), path)
+    log.info("fetched %d stations -> %s", len(today_stations(payload)), path)
     return str(path)

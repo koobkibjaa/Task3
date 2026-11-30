@@ -1,26 +1,24 @@
-"""Task: ตรวจ CSV ใน staging ก่อน save
-
-- ปัญหาโครงสร้าง (ไฟล์ว่าง, คอลัมน์หาย, แถวซ้ำ, วันที่ผิดรูปแบบ) -> raise ValidationError ให้ task fail
-- ปัญหาค่าข้อมูล (พิกัดนอกประเทศไทย, ฝนติดลบ/สูงผิดปกติ) -> แค่ log warning เพราะเป็นข้อมูลจากต้นทาง
+"""Task: ตรวจ CSV ใน staging ก่อน save -- ไม่ทำให้ task fail: เจอปัญหาแค่ log warning แล้ว pipeline ไปต่อจนจบ
+save ใช้การตรวจชุดเดียวกันตัดสินชื่อไฟล์: มีปัญหา -> <ชื่อ>_issue.csv + <ชื่อ>_issue.xlsx (ระบายสีช่องที่มีปัญหา)
+- ปัญหาทั้งไฟล์: ไม่มีข้อมูล, คอลัมน์หาย, ดึงจาก API ไม่ได้ (notes ที่ transform เขียนไว้)
+- ปัญหารายช่อง: แถวซ้ำ, วันที่ผิดรูปแบบ, พิกัดนอกประเทศไทย, ฝนไม่ใช่ตัวเลข/ติดลบ/สูงผิดปกติ
 คืนค่า path เดิม เพื่อส่งต่อให้ task save
 """
 import logging
-from collections import Counter
+from collections import defaultdict, namedtuple
 from datetime import datetime
 
 from . import config, storage
 
 log = logging.getLogger(__name__)
-
 # กรอบประเทศไทยแบบหยาบ ๆ
-LAT_RANGE = (5.0, 21.0)    
+LAT_RANGE = (5.0, 21.0)
 LON_RANGE = (97.0, 106.0)
 # mm ต่อวัน มากกว่านี้ถือว่าน่าสงสัย
-MAX_RAIN_24H = 500.0        
+MAX_RAIN_24H = 500.0
 
-
-class ValidationError(Exception):
-    pass
+# row = index ใน rows (None = ปัญหาทั้งไฟล์), column = ชื่อคอลัมน์ (None = ทั้งแถว)
+Issue = namedtuple("Issue", "row column message")
 
 
 def _to_float(value):
@@ -30,83 +28,114 @@ def _to_float(value):
         return None
 
 
-def _check_structure(rows, header, path):
+def _check_structure(rows, header):
     if not rows:
-        raise ValidationError("%s: no rows" % path)
+        return [Issue(None, None, "no rows")]
     missing = set(header) - set(rows[0])
     if missing:
-        raise ValidationError("%s: missing columns %s" % (path, sorted(missing)))
+        return [Issue(None, None, "missing columns %s" % sorted(missing))]
+    return []
 
 
-def _check_unique(rows, keys, path):
-    counts = Counter(tuple(row[k] for k in keys) for row in rows)
-    dups = [k for k, n in counts.items() if n > 1]
-    if dups:
-        raise ValidationError("%s: %d duplicate %s, e.g. %s" % (path, len(dups), keys, dups[:5]))
+def _check_unique(rows, keys):
+    groups = defaultdict(list)
+    for i, row in enumerate(rows):
+        key = tuple(row[k] for k in keys)
+        if any(key):   # บางสถานีไม่มี station_id -> ไม่นับว่าซ้ำ
+            groups[key].append(i)
+    return [Issue(i, keys[0], "duplicate %s = %s" % (keys, list(key)))
+            for key, index in groups.items() if len(index) > 1 for i in index]
 
 
-def _check_dates(rows, column, fmt, path):
-    bad = []
-    for row in rows:
+def _check_dates(rows, column, fmt):
+    issues = []
+    for i, row in enumerate(rows):
         try:
             datetime.strptime(row[column], fmt)
         except ValueError:
-            bad.append(row[column])
-    if bad:
-        raise ValidationError("%s: %d bad %s values, e.g. %s" % (path, len(bad), column, bad[:5]))
+            issues.append(Issue(i, column, "bad %s %r (expected %s)" % (column, row[column], fmt)))
+    return issues
 
 
-def _warn_coords(rows, path):
-    bad = []
-    for row in rows:
-        lat, lon = _to_float(row["lat"]), _to_float(row["lon"])
-        if lat is None or lon is None or not (LAT_RANGE[0] <= lat <= LAT_RANGE[1] and LON_RANGE[0] <= lon <= LON_RANGE[1]):
-            bad.append(row["station_id"])
-    if bad:
-        log.warning("%s: %d stations with lat/lon outside Thailand, e.g. %s", path, len(bad), bad[:5])
+def _check_coords(rows):
+    issues = []
+    for i, row in enumerate(rows):
+        for column, (low, high) in (("lat", LAT_RANGE), ("lon", LON_RANGE)):
+            value = _to_float(row[column])
+            if value is None or not low <= value <= high:
+                issues.append(Issue(i, column, "%s %r outside Thailand (%g-%g)" % (column, row[column], low, high)))
+    return issues
 
 
-def _warn_rain(rows, column, path):
-    blank = non_numeric = negative = too_high = 0
-    for row in rows:
+def _check_rain(rows, column):
+    issues = []
+    for i, row in enumerate(rows):
         if row[column] == "":
-            blank += 1
-            continue
+            continue   # ไม่มีค่าฝน = ปกติ
         value = _to_float(row[column])
         if value is None:
-            non_numeric += 1
+            problem = "not a number"
         elif value < 0:
-            negative += 1
+            problem = "negative"
         elif value > MAX_RAIN_24H:
-            too_high += 1
-    log.info("%s: %d rows, %d blank %s", path, len(rows), blank, column)
-    if non_numeric or negative or too_high:
-        log.warning("%s: %s non-numeric=%d negative=%d >%gmm=%d", path, column, non_numeric, negative, MAX_RAIN_24H, too_high)
+            problem = "more than %gmm" % MAX_RAIN_24H
+        else:
+            continue
+        issues.append(Issue(i, column, "%s %r %s" % (column, row[column], problem)))
+    return issues
+
+
+def notes_to_issues(notes, rows):
+    index = {row.get("station_id"): i for i, row in enumerate(rows)}
+    return [Issue(index.get(note.get("station_id")) if note.get("station_id") else None, None, note["message"])
+            for note in notes]
+
+
+def find_station_issues(rows):
+    issues = _check_structure(rows, config.STATION_HEADER)
+    if issues:
+        return issues
+    return _check_unique(rows, ["station_id"]) + _check_coords(rows)
+
+
+def find_daily_issues(rows):
+    issues = _check_structure(rows, config.DAILY_HEADER)
+    if issues:
+        return issues
+    return (_check_unique(rows, ["station_id", "date"]) + _check_dates(rows, "date", "%Y-%m-%d")
+            + _check_rain(rows, "rain(mm)"))
+
+
+def find_today_issues(rows):
+    issues = _check_structure(rows, config.TODAY_HEADER)
+    if issues:
+        return issues
+    return (_check_unique(rows, ["station_id"]) + _check_dates(rows, "datetime", "%Y-%m-%d %H:%M")
+            + _check_coords(rows) + _check_rain(rows, "rain_24h(mm)"))
+
+
+def check(csv_path, find_issues):
+    """อ่าน CSV staging + notes ของมัน -> (rows, issues) ใช้ทั้งใน validate และ save"""
+    rows = storage.read_csv(csv_path)
+    return rows, notes_to_issues(storage.read_notes(csv_path), rows) + find_issues(rows)
+
+
+def _log(csv_path, rows, issues):
+    if issues:
+        log.warning("%s: %d rows, %d issues (file will be saved as *_issue), e.g. %s",
+                    csv_path, len(rows), len(issues), [issue.message for issue in issues[:5]])
+    else:
+        log.info("%s: %d rows OK", csv_path, len(rows))
+    return csv_path
 
 
 def validate_station(csv_path):
-    rows = storage.read_csv(csv_path)
-    _check_structure(rows, config.STATION_HEADER, csv_path)
-    _check_unique(rows, ["station_id"], csv_path)
-    _warn_coords(rows, csv_path)
-    log.info("%s: %d stations OK", csv_path, len(rows))
-    return csv_path
+    return _log(csv_path, *check(csv_path, find_station_issues))
 
 
 def validate_daily(csv_path):
-    rows = storage.read_csv(csv_path)
-    _check_structure(rows, config.DAILY_HEADER, csv_path)
-    _check_unique(rows, ["station_id", "date"], csv_path)
-    _check_dates(rows, "date", "%Y-%m-%d", csv_path)
-    _warn_rain(rows, "rain(mm)", csv_path)
-    return csv_path
+    return _log(csv_path, *check(csv_path, find_daily_issues))
 
 
 def validate_today(csv_path):
-    rows = storage.read_csv(csv_path)
-    _check_structure(rows, config.TODAY_HEADER, csv_path)
-    _check_unique(rows, ["station_id"], csv_path)
-    _check_dates(rows, "datetime", "%Y-%m-%d %H:%M", csv_path)
-    _warn_coords(rows, csv_path)
-    _warn_rain(rows, "rain_24h(mm)", csv_path)
-    return csv_path
+    return _log(csv_path, *check(csv_path, find_today_issues))

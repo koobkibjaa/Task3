@@ -1,3 +1,4 @@
+import logging
 import sys
 from pathlib import Path
 
@@ -22,8 +23,10 @@ def run_day(data_interval_end):
 
 
 @dag(schedule="0 7 * * *", start_date=pendulum.datetime(2026, 1, 1, tz=TZ), catchup=False, default_args=DEFAULT_ARGS, tags=["thaiwater"])
-def thaiwater_today():
-    """ทุกวัน 07:00 (เวลาตัดรอบฝนรายวันของ ThaiWater)"""
+def thaiwater_now():
+    """ทุกวัน 07:00 (เวลาตัดรอบฝนรายวันของ ThaiWater)
+    ไฟล์ชื่อ output/thaiwater/now/<ปี>/thaiwater_now_YYYY_MM_DD.csv -> trigger ซ้ำวันเดียวกันเขียนทับไฟล์ของวันนั้น
+    """
 
     @task
     def fetch():
@@ -49,15 +52,24 @@ def thaiwater_today():
 
 
 @dag(schedule="30 7 * * *", start_date=pendulum.datetime(2026, 1, 1, tz=TZ), catchup=False, default_args=DEFAULT_ARGS, tags=["thaiwater"])
-def thaiwater_daily():
+def thaiwater_interval():
     """ทุกวัน 07:30 ดึงฝนรายวันของเดือนปัจจุบันใหม่ทั้งเดือน
     save อัปเดตเขียนทับตามสถานี+วันที่ (มีแล้วทับ ยังไม่มีเพิ่ม) -> รันซ้ำ/retryได้ -> ไม่มีแถวซ้ำ
+    ไฟล์ชื่อ output/thaiwater/interval/<ปี>/thaiwater_interval_YYYY_MM_DD.csv
     """
 
     @task
     def fetch_station():
+        from thaiwater import config
         from thaiwater.pipeline import run_station
-        return run_station()
+        try:
+            return run_station()
+        except Exception:
+            # ดึงรายชื่อสถานีไม่ได้ -> ใช้ไฟล์เดิมต่อ ให้ fetch รายวันทำงานต่อได้ (ไม่มีไฟล์เดิมเลยค่อย fail)
+            if not config.STATION_FILE.exists():
+                raise
+            logging.getLogger(__name__).warning("fetch station failed, use existing %s", config.STATION_FILE, exc_info=True)
+            return str(config.STATION_FILE)
 
     @task(execution_timeout=pendulum.duration(hours=3))
     def fetch(data_interval_end=None):
@@ -85,5 +97,5 @@ def thaiwater_daily():
     save(validate(transform(raw)))
 
 
-thaiwater_today()
-thaiwater_daily()
+thaiwater_now()
+thaiwater_interval()

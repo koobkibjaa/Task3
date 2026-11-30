@@ -11,8 +11,9 @@ log = logging.getLogger(__name__)
 
 def fetch_daily(day):
     day_str = day.isoformat() if isinstance(day, date) else day
-    payload = api.get_json(config.DAILY_API.replace("#date", day_str))
+    # ดึงไม่ได้ -> ไม่ fail, เก็บ {"error": ...} ไว้ให้ transform บันทึกเป็นปัญหาของวันนั้น
+    payload = api.get_json_safe(config.DAILY_API.replace("#date", day_str))
     path = config.RAW_DIR / "daily" / (day_str + ".json")
     storage.write_json(path, payload)
-    log.info("fetched %d stations for %s -> %s", len(payload["items"]), day_str, path)
+    log.info("fetched %d stations for %s -> %s", len(payload.get("items") or []), day_str, path)
     return str(path)

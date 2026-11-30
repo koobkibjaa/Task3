@@ -1,26 +1,54 @@
-"""Task: ย้าย CSV ที่ผ่าน validate แล้วจาก staging ไปเป็นไฟล์ผลลัพธ์
+"""Task: เขียน CSV ที่ผ่าน validate แล้วจาก staging เป็นไฟล์ผลลัพธ์
+มีปัญหา (ดู validate.py) -> <ชื่อ>_issue.csv + <ชื่อ>_issue.xlsx ระบายสีช่องที่มีปัญหา
+ไม่มีปัญหา -> ชื่อปกติ แล้วลบไฟล์ _issue ของวันเดียวกันจากรอบก่อนทิ้ง (รอบใหม่ได้ข้อมูลครบแล้ว)
 """
 import logging
+from datetime import date, datetime
 from pathlib import Path
 
-from . import config, storage
+from . import config, storage, validate
 
 log = logging.getLogger(__name__)
 
 
-def _publish(csv_path, dst):
-    storage.copy_file(csv_path, dst)
-    log.info("saved %s", dst)
-    return str(dst)
+def _publish(clean, header, rows, issues):
+    flagged = config.issue_path(clean)
+    if not rows and (clean.exists() or flagged.exists()):
+        # รอบนี้ไม่ได้ข้อมูลเลย (เช่น API ล่ม) -> ไม่เขียนทับไฟล์เดิมที่มีข้อมูลอยู่แล้ว
+        log.warning("no rows, keep existing file for %s: %s", clean.name, [issue.message for issue in issues[:5]])
+        return None
+    out = flagged if issues else clean
+    storage.write_csv(out, header, ([row.get(col, "") for col in header] for row in rows))
+    for stale in [clean] if issues else [flagged, flagged.with_suffix(".xlsx")]:
+        stale.unlink(missing_ok=True)
+    if issues:
+        storage.write_xlsx(out.with_suffix(".xlsx"), header, rows, issues)
+        log.warning("saved %s with %d issues", out, len(issues))
+    else:
+        log.info("saved %s", out)
+    return str(out)
 
 
 def save_station(csv_path):
-    return _publish(csv_path, config.STATION_FILE)
+    # รายชื่อสถานีเป็นไฟล์อ้างอิง ชื่อคงที่: ถ้าไฟล์ใหม่เสียทั้งไฟล์ ใช้ไฟล์เดิมต่อ
+    rows, issues = validate.check(csv_path, validate.find_station_issues)
+    if any(issue.row is None for issue in issues) and config.STATION_FILE.exists():
+        log.warning("%s: %s -> keep existing %s", csv_path, [issue.message for issue in issues], config.STATION_FILE)
+        return str(config.STATION_FILE)
+    storage.copy_file(csv_path, config.STATION_FILE)
+    log.info("saved %s", config.STATION_FILE)
+    return str(config.STATION_FILE)
 
 
 def save_daily(csv_path):
-    return _publish(csv_path, config.DAILY_DIR / Path(csv_path).name)
+    # staging ชื่อ <YYYY-MM-DD>.csv
+    day = date.fromisoformat(Path(csv_path).stem)
+    rows, issues = validate.check(csv_path, validate.find_daily_issues)
+    return _publish(config.output_path(config.DAILY_DIR, "interval", day), config.DAILY_HEADER, rows, issues)
 
 
 def save_today(csv_path):
-    return _publish(csv_path, config.TODAY_DIR / Path(csv_path).name)
+    # staging ชื่อ <YYYY-MM-DD_HHMM>.csv -> ผลลัพธ์ 1 ไฟล์ต่อวัน รันซ้ำวันเดียวกันเขียนทับ (JSON ดิบใน data/raw ยังเก็บทุกรอบ)
+    day = datetime.strptime(Path(csv_path).stem, "%Y-%m-%d_%H%M").date()
+    rows, issues = validate.check(csv_path, validate.find_today_issues)
+    return _publish(config.output_path(config.TODAY_DIR, "now", day), config.TODAY_HEADER, rows, issues)

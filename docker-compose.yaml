@@ -16,9 +16,9 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       # ใช้บนเครื่องตัวเองเท่านั้น: เข้า UI ได้เลยไม่ต้อง login
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
-      # tmd/api.py ใช้ truststore (ไม่มีใน image) -- วิธีนี้เหมาะกับทดลองเท่านั้น
-      _PIP_ADDITIONAL_REQUIREMENTS: truststore
+      # tmd/api.py ใช้ truststore, ไฟล์ _issue.xlsx ใช้ openpyxl (ไม่มีใน image) -- วิธีนี้เหมาะกับทดลองเท่านั้น
+      _PIP_ADDITIONAL_REQUIREMENTS: truststore openpyxl
     volumes:
       - ./dags:/opt/airflow/dags
-      # โค้ด + ไฟล์ผลลัพธ์ (thaiwater_daily/, tmd_today/, data/ ...) เขียนลงโฟลเดอร์นี้บน Windows โดยตรง
+      # โค้ด + ไฟล์ผลลัพธ์ (output/, data/ ...) เขียนลงโฟลเดอร์นี้บน Windows โดยตรง
       - .:/opt/airflow/project

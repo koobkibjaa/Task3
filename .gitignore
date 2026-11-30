@@ -5,7 +5,7 @@ __pycache__/
 
 # ข้อมูลระหว่างทางของ pipeline (สร้างใหม่ได้)
 data/
-thaiwater_daily/
+output/thaiwater/interval/
 
 # ไฟล์ลับ
 .env

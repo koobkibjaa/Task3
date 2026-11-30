@@ -4,12 +4,22 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import config, storage
+from .fetch_today import today_stations
 
 log = logging.getLogger(__name__)
 
 
 def text_or_blank(v):
     return v if isinstance(v, str) else "" # API ส่งช่องที่ไม่มีค่าเป็น {}
+
+
+def _fetch_notes(payload, items, what):
+    # ปัญหาตอนดึงที่ไม่อยู่ใน CSV -> notes ให้ validate/save รู้ว่าไฟล์นี้มีปัญหา
+    if "error" in payload:
+        return [{"station_id": None, "message": "fetch failed: " + payload["error"]}]
+    if not items:
+        return [{"station_id": None, "message": "API returned no " + what}]
+    return []
 
 
 def transform_station(raw_path):
@@ -39,9 +49,11 @@ def transform_daily(raw_path, station_file=config.STATION_FILE):
         stations.setdefault(row["station_name_th"], row) # ชื่อซ้ำ -> ใช้ตัวแรก 
 
     day = Path(raw_path).stem
+    payload = storage.read_json(raw_path)
+    items = payload.get("items") or []
     rows = []
     unmatched = set()
-    for dd in storage.read_json(raw_path)["items"]:
+    for dd in items:
         station = stations.get(dd["stationName"])
         if station:
             meta = [station[col] for col in config.STATION_HEADER]
@@ -54,8 +66,9 @@ def transform_daily(raw_path, station_file=config.STATION_FILE):
     if unmatched:
         log.warning("%s: %d stations not found in %s: %s", day, len(unmatched), station_file, sorted(unmatched))
 
-    path = config.STAGING_DIR / "daily" / ("tmd_" + day + ".csv")
+    path = config.STAGING_DIR / "daily" / (day + ".csv")
     storage.write_csv(path, config.DAILY_HEADER, rows)
+    storage.write_notes(path, _fetch_notes(payload, items, "items (data may not be published yet)"))
     log.info("%d rows -> %s", len(rows), path)
     return str(path)
 
@@ -69,9 +82,11 @@ def transform_today(raw_path):
     today_str = run_date.isoformat()
     yesterday_str = (run_date - timedelta(days=1)).isoformat()
 
+    payload = storage.read_json(raw_path)
+    stations = today_stations(payload)
     rows = []
     n_skip = 0
-    for dd in storage.read_json(raw_path)["Stations"]["Station"]:
+    for dd in stations:
         obs = dd["Observation"]
         obs_datetime = datetime.strptime(obs["DateTime"], "%m/%d/%Y %H:%M:%S")   # API ส่งมาแบบ 09/30/2026 04:00:00
         data_date = obs_datetime.strftime("%Y-%m-%d")
@@ -101,5 +116,6 @@ def transform_today(raw_path):
 
     path = config.STAGING_DIR / "today" / (Path(raw_path).stem + ".csv")
     storage.write_csv(path, config.TODAY_HEADER, rows)
+    storage.write_notes(path, _fetch_notes(payload, stations, "stations"))
     log.info("%d stations (skip %d with older data) -> %s", len(rows), n_skip, path)
     return str(path)

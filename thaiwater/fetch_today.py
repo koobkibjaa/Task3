@@ -14,8 +14,9 @@ log = logging.getLogger(__name__)
 def fetch_today(run_time=None):
     """รันซ้ำได้ ไม่ทับรอบก่อน"""
     run_time = run_time or datetime.now()
-    payload = api.get_json(config.TODAY_API)
+    # ดึงไม่ได้ -> ไม่ fail, transform จะได้ 0 แถวแล้ว save เป็นไฟล์ _issue
+    payload = api.get_json_safe(config.TODAY_API)
     path = config.RAW_DIR / "today" / ("rain_24h_" + run_time.strftime("%Y-%m-%d_%H%M") + ".json")
     storage.write_json(path, payload)
-    log.info("fetched %d stations -> %s", len(payload["data"]), path)
+    log.info("fetched %d stations -> %s", len(payload.get("data") or []), path)
     return str(path)
